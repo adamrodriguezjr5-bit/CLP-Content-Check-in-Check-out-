@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gear Checkout | Vertical Church Houston</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;600;800&family=Pinyon+Script&display=swap" rel="stylesheet">
+<style>
+  :root { color-scheme: light; }
+  body { margin: 0; background: #fff; color: #000; font: 20px 'Inter Tight', Helvetica, sans-serif; text-align: center; }
+  main { max-width: 32rem; margin: auto; padding: 2rem 1.25rem; }
+  h1 { font-size: clamp(2rem, 9vw, 3rem); font-weight: 800; letter-spacing: -.04em; margin: 0; }
+  .script { font: 3rem 'Pinyon Script', cursive; margin: -.6rem 0 0; }
+  h2 { font-size: 1.7rem; margin: 2.5rem 0 1rem; }
+  input, button { font: inherit; box-sizing: border-box; width: 100%; padding: 1rem; margin: .4rem 0; border: 2px solid #000; border-radius: 999px; }
+  input { text-align: center; }
+  button { background: #000; color: #fff; font-weight: 600; cursor: pointer; }
+  button.alt { background: #fff; color: #000; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Vertical Church</h1>
+  <p class="script">Houston</p>
+  <h2 id="q" role="status">Gear checkout</h2>
+  <button id="start">Start</button>
+  <div id="answer" hidden>
+    <button id="mic">Tap to talk</button>
+    <input id="typed" placeholder="Or type here">
+    <button id="ok" class="alt">OK</button>
+  </div>
+  <button class="alt" onclick="location.reload()">Start over</button>
+</main>
+<script>
+// Paste your Apps Script web app link (ends in /exec) between the quotes
+const API = 'PASTE_YOUR_LINK_HERE';
+
+const $ = id => document.getElementById(id);
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+// One microphone object, reused for every question
+const rec = Recognition ? new Recognition() : null;
+if (rec) rec.lang = 'en-US';
+let micOn = false;
+
+// British male voice if the device has one
+function pickVoice() {
+  const all = speechSynthesis.getVoices();
+  return all.find(v => v.name.startsWith('Daniel') && v.lang === 'en-GB')
+    || all.find(v => v.name === 'Google UK English Male')
+    || all.find(v => v.lang === 'en-GB');
+}
+speechSynthesis.getVoices();
+
+function speak(text) {
+  $('q').textContent = text;
+  return new Promise(done => {
+    const u = new SpeechSynthesisUtterance(text);
+    const voice = pickVoice();
+    if (voice) u.voice = voice;
+    u.lang = 'en-GB';
+    u.onend = u.onerror = done;
+    setTimeout(done, 2000 + text.length * 90);
+    speechSynthesis.cancel();
+    speechSynthesis.speak(u);
+  });
+}
+
+// The answer box shows right away, while the question is still being spoken
+function ask(question) {
+  return new Promise(done => {
+    let finished = false;
+    const finish = text => {
+      if (finished || !text.trim()) return;
+      finished = true;
+      speechSynthesis.cancel();
+      if (rec) rec.abort();
+      $('answer').hidden = true;
+      done(text.trim());
+    };
+    const listen = () => {
+      if (!rec || finished || micOn) return;
+      try { rec.start(); micOn = true; $('mic').textContent = 'Listening…'; } catch (e) {}
+    };
+    if (rec) {
+      rec.onresult = e => finish(e.results[0][0].transcript);
+      rec.onend = () => { micOn = false; $('mic').textContent = 'Tap to talk'; };
+    }
+    $('typed').value = '';
+    $('answer').hidden = false;
+    $('mic').onclick = () => { speechSynthesis.cancel(); listen(); };
+    $('ok').onclick = () => finish($('typed').value);
+    speak(question).then(listen);
+  });
+}
+
+async function call(fn, ...args) {
+  const res = await fetch(API, { method: 'POST', body: JSON.stringify({ fn, args }) });
+  const data = await res.json();
+  if (data.error) throw new Error(data.error);
+  return data.result;
+}
+
+async function run() {
+  $('start').hidden = true;
+  try {
+    const person = await ask('What’s your name?');
+    const reply = await ask('Are you checking out or returning?');
+    const action = /return|back|check(ing)? in/i.test(reply) ? 'In' : /out|tak|borrow/i.test(reply) ? 'Out' : null;
+    if (!action) throw new Error('I didn’t catch out or return.');
+
+    let result = await call('parseRequest', await ask('What gear?'));
+    while (result.unclear.length || !result.items.length) {
+      result = await call('parseRequest', await ask('I didn’t get that. Say all the gear again.'));
+    }
+    const list = result.items.map(x => x.quantity + ' ' + x.item).join(', ');
+    const yes = await ask((action === 'Out' ? 'Check out ' : 'Return ') + list + '? Say yes or no.');
+    if (/\b(yes|yeah|yep)\b/i.test(yes)) {
+      await call('saveLog', person, action, result.items);
+      await speak('Saved. Thank you, ' + person + '.');
+    } else {
+      await speak('Okay, nothing was saved.');
+    }
+  } catch (e) {
+    await speak(e.message);
+  }
+  $('start').textContent = 'Start again';
+  $('start').hidden = false;
+}
+$('start').onclick = run;
+</script>
+</body>
+</html>
